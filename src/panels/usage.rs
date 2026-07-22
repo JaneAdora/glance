@@ -5,7 +5,7 @@ use crate::panels::Panel;
 use crate::theme;
 use crate::usage::{
     bar_string, fetch, fmt_reset, header_label, now_ms, read_credentials, util_color, CredsError,
-    UsageSnapshot, WindowKind,
+    UsageSnapshot,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::Style;
@@ -184,11 +184,10 @@ impl Panel for UsagePanel {
             )));
         }
         for w in &snap.windows {
-            let label = match w.kind {
-                WindowKind::SevenDayOpus | WindowKind::SevenDaySonnet => {
-                    format!("  {}", w.kind.label())
-                }
-                _ => w.kind.label().to_string(),
+            let label = if w.kind.is_scoped() {
+                format!("  {}", w.kind.label())
+            } else {
+                w.kind.label()
             };
             let bar = bar_string(w.utilization, bar_w);
             let bar_style = if stale {
