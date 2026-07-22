@@ -16,6 +16,8 @@ Glance at how much of your Claude Max limits you have burned (session 5-hour win
 
 ## Data source (verified)
 
+> **Update 2026-07-22:** the parser now reads the response's structured `limits` array, not the fixed per-key windows below. Anthropic's billing change moved model-scoped limits into `limits` entries keyed by `scope.model.display_name` (e.g. `Fable`), and the old `seven_day_opus` / `seven_day_sonnet` keys went null. Reading `limits` (kinds `session`, `weekly_all`, `weekly_scoped`) is model-agnostic, so any scoped model appears automatically. The paragraph below records the original per-key shape for history.
+
 The Claude Code binary calls `GET https://api.anthropic.com/api/oauth/usage` with an `Authorization: Bearer <oauth-access-token>` header. The response carries one entry per limit window. Window kinds observed in the client: `five_hour` ("session limit"), `seven_day` ("weekly limit"), `seven_day_opus` ("Opus limit"), `seven_day_sonnet` ("Sonnet limit"), and `overage`/`extra_usage` ("usage credit limit"). Each window exposes a numeric `utilization` (percent) and a `resets_at` timestamp.
 
 The access token lives in `~/.claude/.credentials.json` under `claudeAiOauth.accessToken`, alongside `claudeAiOauth.expiresAt` (epoch milliseconds), `claudeAiOauth.subscriptionType` (e.g. `max`), and `claudeAiOauth.rateLimitTier` (e.g. `default_claude_max_20x`).

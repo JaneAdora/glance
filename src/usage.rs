@@ -98,24 +98,28 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WindowKind {
-    FiveHour,
-    SevenDay,
-    SevenDayOpus,
-    SevenDaySonnet,
-    Overage,
+    Session,
+    Weekly,
+    /// A model-scoped weekly limit, carrying the model's display name (e.g.
+    /// "Fable", "Opus"). Kept as a string so any model the API scopes shows up
+    /// without a code change.
+    Scoped(String),
 }
 
 impl WindowKind {
-    pub fn label(self) -> &'static str {
+    pub fn label(&self) -> String {
         match self {
-            WindowKind::FiveHour => "session",
-            WindowKind::SevenDay => "weekly",
-            WindowKind::SevenDayOpus => "opus",
-            WindowKind::SevenDaySonnet => "sonnet",
-            WindowKind::Overage => "overage",
+            WindowKind::Session => "session".to_string(),
+            WindowKind::Weekly => "weekly".to_string(),
+            WindowKind::Scoped(name) => name.to_lowercase(),
         }
+    }
+
+    /// Scoped (per-model) rows render indented under the overall limits.
+    pub fn is_scoped(&self) -> bool {
+        matches!(self, WindowKind::Scoped(_))
     }
 }
 
@@ -132,19 +136,26 @@ pub struct UsageSnapshot {
 }
 
 #[derive(Deserialize)]
-struct RawWindow {
-    utilization: Option<f64>,
-    resets_at: Option<serde_json::Value>,
+struct RawUsage {
+    limits: Option<Vec<RawLimit>>,
 }
 
 #[derive(Deserialize)]
-struct RawUsage {
-    five_hour: Option<RawWindow>,
-    seven_day: Option<RawWindow>,
-    seven_day_opus: Option<RawWindow>,
-    seven_day_sonnet: Option<RawWindow>,
-    overage: Option<RawWindow>,
-    extra_usage: Option<RawWindow>,
+struct RawLimit {
+    kind: Option<String>,
+    percent: Option<f64>,
+    resets_at: Option<serde_json::Value>,
+    scope: Option<RawScope>,
+}
+
+#[derive(Deserialize)]
+struct RawScope {
+    model: Option<RawModel>,
+}
+
+#[derive(Deserialize)]
+struct RawModel {
+    display_name: Option<String>,
 }
 
 /// Normalize a `resets_at` value (epoch number, numeric string, or RFC3339
@@ -189,31 +200,37 @@ fn parse_rfc3339_utc(s: &str) -> Option<i64> {
     Some(days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + se)
 }
 
-/// Parse the usage response body into an ordered snapshot. Windows the API
-/// omits or sends as null are dropped; unknown window kinds are ignored
-/// (forward-compatible).
+/// Parse the usage response into an ordered snapshot. Reads the structured
+/// `limits` array (session / weekly_all / weekly_scoped), so per-model limits
+/// are model-agnostic: whatever model the API scopes (Fable, Opus, ...) is
+/// labeled from its `display_name`. Entries with no percent, or an
+/// unrecognized kind, are skipped (forward-compatible). Array order is
+/// preserved (the API emits session, then weekly, then per-model).
 pub fn parse_usage(bytes: &[u8]) -> Result<UsageSnapshot, String> {
     let raw: RawUsage = serde_json::from_slice(bytes).map_err(|e| format!("json: {e}"))?;
     let mut windows = Vec::new();
-    let mut push = |kind: WindowKind, rw: Option<&RawWindow>| {
-        if let Some(w) = rw {
-            if let Some(util) = w.utilization {
-                windows.push(Window {
-                    kind,
-                    utilization: util,
-                    resets_at: normalize_reset(w.resets_at.as_ref()),
-                });
+    for l in raw.limits.unwrap_or_default() {
+        let Some(percent) = l.percent else { continue };
+        let kind = match l.kind.as_deref() {
+            Some("session") => WindowKind::Session,
+            Some("weekly_all") => WindowKind::Weekly,
+            Some("weekly_scoped") => {
+                let name = l
+                    .scope
+                    .and_then(|s| s.model)
+                    .and_then(|m| m.display_name)
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| "scoped".to_string());
+                WindowKind::Scoped(name)
             }
-        }
-    };
-    push(WindowKind::FiveHour, raw.five_hour.as_ref());
-    push(WindowKind::SevenDay, raw.seven_day.as_ref());
-    push(WindowKind::SevenDayOpus, raw.seven_day_opus.as_ref());
-    push(WindowKind::SevenDaySonnet, raw.seven_day_sonnet.as_ref());
-    push(
-        WindowKind::Overage,
-        raw.overage.as_ref().or(raw.extra_usage.as_ref()),
-    );
+            _ => continue,
+        };
+        windows.push(Window {
+            kind,
+            utilization: percent,
+            resets_at: normalize_reset(l.resets_at.as_ref()),
+        });
+    }
     Ok(UsageSnapshot { windows })
 }
 
@@ -338,64 +355,68 @@ mod tests {
         ));
     }
 
-    // Captured from GET /api/oauth/usage (Task 1). Real shape: ISO resets with
-    // fractional seconds + offset; windows may be null; extra_usage carries no
-    // `utilization` when disabled; dollar/`limits`/`spend` fields are ignored.
+    // Captured from GET /api/oauth/usage (2026-07). The `limits` array is the
+    // model-agnostic source: session, weekly_all, and per-model weekly_scoped
+    // (here Fable). resets_at is ISO with fractional seconds + offset.
     const SAMPLE_USAGE: &str = r#"{
-        "five_hour":        {"utilization": 41, "resets_at": "2026-06-20T18:00:00.513591+00:00", "limit_dollars": null},
-        "seven_day":        {"utilization": 33, "resets_at": "2026-06-24T06:00:00.513611+00:00", "limit_dollars": null},
-        "seven_day_opus":   null,
-        "seven_day_sonnet": {"utilization": 7, "resets_at": "2026-06-24T06:00:00.513618+00:00", "limit_dollars": null},
-        "extra_usage":      {"is_enabled": false, "utilization": null},
-        "limits": [],
+        "five_hour": {"utilization": 4, "resets_at": "2026-07-22T20:40:00.336476+00:00"},
+        "limits": [
+            {"kind": "session", "group": "session", "percent": 4, "severity": "normal", "resets_at": "2026-07-22T20:40:00.336476+00:00", "scope": null, "is_active": false},
+            {"kind": "weekly_all", "group": "weekly", "percent": 48, "severity": "normal", "resets_at": "2026-07-24T00:00:00.336532+00:00", "scope": null, "is_active": true},
+            {"kind": "weekly_scoped", "group": "weekly", "percent": 39, "severity": "normal", "resets_at": "2026-07-24T00:00:00.336779+00:00", "scope": {"model": {"id": null, "display_name": "Fable"}}, "is_active": false}
+        ],
         "spend": {}
     }"#;
 
     #[test]
-    fn parse_usage_reads_present_windows_in_order() {
+    fn parse_usage_reads_session_weekly_and_scoped_model() {
         let snap = parse_usage(SAMPLE_USAGE.as_bytes()).unwrap();
-        let kinds: Vec<WindowKind> = snap.windows.iter().map(|w| w.kind).collect();
-        assert_eq!(
-            kinds,
-            vec![
-                WindowKind::FiveHour,
-                WindowKind::SevenDay,
-                WindowKind::SevenDaySonnet,
-            ]
-        );
-        assert_eq!(snap.windows[0].utilization, 41.0);
-        // 2026-06-20T18:00:00Z == 1781978400 (fractional seconds + offset ignored).
-        assert_eq!(snap.windows[0].resets_at, Some(1781978400));
+        let labels: Vec<String> = snap.windows.iter().map(|w| w.kind.label()).collect();
+        assert_eq!(labels, vec!["session", "weekly", "fable"]);
+        assert_eq!(snap.windows[0].utilization, 4.0);
+        assert_eq!(snap.windows[2].utilization, 39.0);
+        assert!(snap.windows[2].kind.is_scoped());
+        assert!(!snap.windows[0].kind.is_scoped());
+        // 2026-07-24T00:00:00Z == 1784851200 (fractional seconds + offset ignored).
+        assert_eq!(snap.windows[1].resets_at, Some(1784851200));
     }
 
     #[test]
-    fn parse_usage_maps_opus_when_present() {
-        let json = r#"{"seven_day_opus":{"utilization":18,"resets_at":"2026-06-24T06:00:00Z"}}"#;
+    fn parse_usage_scoped_uses_model_display_name() {
+        let json = r#"{"limits":[{"kind":"weekly_scoped","percent":12,"scope":{"model":{"display_name":"Opus"}}}]}"#;
         let snap = parse_usage(json.as_bytes()).unwrap();
-        assert_eq!(snap.windows.len(), 1);
-        assert_eq!(snap.windows[0].kind, WindowKind::SevenDayOpus);
-        assert_eq!(snap.windows[0].utilization, 18.0);
+        assert_eq!(snap.windows[0].kind, WindowKind::Scoped("Opus".to_string()));
+        assert_eq!(snap.windows[0].kind.label(), "opus");
     }
 
     #[test]
-    fn parse_usage_maps_overage_from_extra_usage() {
-        let json = r#"{"extra_usage":{"utilization":12,"resets_at":1781978400}}"#;
+    fn parse_usage_scoped_without_model_name_falls_back() {
+        let json = r#"{"limits":[{"kind":"weekly_scoped","percent":5,"scope":null}]}"#;
         let snap = parse_usage(json.as_bytes()).unwrap();
-        assert_eq!(snap.windows.len(), 1);
-        assert_eq!(snap.windows[0].kind, WindowKind::Overage);
+        assert_eq!(snap.windows[0].kind, WindowKind::Scoped("scoped".to_string()));
     }
 
     #[test]
-    fn parse_usage_skips_null_and_unknown_windows() {
-        let json = r#"{"five_hour":{"utilization":10,"resets_at":"2026-06-20T18:00:00Z"},"seven_day_opus":null,"some_future_window":{"utilization":99}}"#;
+    fn parse_usage_skips_unknown_kind_and_null_percent() {
+        let json = r#"{"limits":[
+            {"kind":"session","percent":10},
+            {"kind":"weekly_all","percent":null},
+            {"kind":"some_future_kind","percent":50}
+        ]}"#;
         let snap = parse_usage(json.as_bytes()).unwrap();
         assert_eq!(snap.windows.len(), 1);
-        assert_eq!(snap.windows[0].kind, WindowKind::FiveHour);
+        assert_eq!(snap.windows[0].kind, WindowKind::Session);
+    }
+
+    #[test]
+    fn parse_usage_missing_limits_is_empty() {
+        let snap = parse_usage(br#"{"five_hour":{"utilization":5}}"#).unwrap();
+        assert!(snap.windows.is_empty());
     }
 
     #[test]
     fn parse_usage_accepts_epoch_number_resets() {
-        let json = r#"{"five_hour":{"utilization":5,"resets_at":1781978400}}"#;
+        let json = r#"{"limits":[{"kind":"session","percent":5,"resets_at":1781978400}]}"#;
         let snap = parse_usage(json.as_bytes()).unwrap();
         assert_eq!(snap.windows[0].resets_at, Some(1781978400));
     }
@@ -407,11 +428,9 @@ mod tests {
 
     #[test]
     fn window_labels() {
-        assert_eq!(WindowKind::FiveHour.label(), "session");
-        assert_eq!(WindowKind::SevenDay.label(), "weekly");
-        assert_eq!(WindowKind::SevenDayOpus.label(), "opus");
-        assert_eq!(WindowKind::SevenDaySonnet.label(), "sonnet");
-        assert_eq!(WindowKind::Overage.label(), "overage");
+        assert_eq!(WindowKind::Session.label(), "session");
+        assert_eq!(WindowKind::Weekly.label(), "weekly");
+        assert_eq!(WindowKind::Scoped("Fable".to_string()).label(), "fable");
     }
 
     #[test]
