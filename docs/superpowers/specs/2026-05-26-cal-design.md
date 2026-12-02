@@ -22,7 +22,7 @@ For `cal`, the path forward is the **Calendar v3 REST API directly via a Python 
 - calls `calendars/<id>/events?singleEvents=true&orderBy=startTime&timeMin&timeMax`,
 - emits a clean snake_case JSON envelope that Rust can consume with `serde_json::from_slice`.
 
-Verified 2026-05-26: `--today` returns 3 real events (Daily Huddle, LI Retargeting, placeholder); `--week` returns 15 events with all recurring instances correctly expanded into 2026 dates, Meet URLs and attendees included.
+Verified 2026-05-26: `--today` returns 3 real events (Daily Huddle, Paid Social Campaign, placeholder); `--week` returns 15 events with all recurring instances correctly expanded into 2026 dates, Meet URLs and attendees included.
 
 This widget is the fourth in the suite's lib+bin idiom (after `health`, `crew`, `tasks`) but the **first pure-tile** of the four. `space` copies a URL via OSC 52 and stays in the TUI.
 
@@ -248,13 +248,13 @@ A thin horizontal separator line `─── NOW ───` rendered between the 
 │ ▾ TODAY · Tue May 26 · 3 events                                  │
 │   ✓ 09:00–09:30  Daily Huddle                          📹        │
 │   ─── NOW ───────────────────────────────────────────────────    │
-│ ▸ 17:00–17:30  LI Retargeting and Video Ads            📹        │
+│ ▸ 17:00–17:30  Paid Social Campaign Review             📹        │
 │   23:47–00:17  (no title)                                        │
 │                                                                  │
 │ ▾ WED May 27 · 3 events                                          │
 │   09:00–09:30  Daily Huddle                            📹        │
 │   12:00–13:00  Design/Dev Weekly Checkin               📹        │
-│   13:00–14:00  X-Team Internal Huddle                  📹        │
+│   13:00–14:00  Acme Corp Internal Huddle               📹        │
 │                                                                  │
 │ ▸ THU May 28 · 1 event                                           │
 │ ▸ FRI May 29 · 2 events                                          │
